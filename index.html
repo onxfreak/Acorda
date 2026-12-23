@@ -1,0 +1,142 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Acorda"><title>Acorda!</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:520px;font:17px/1.45 system-ui,sans-serif;background:#0c1024;color:#eef0ff;padding:calc(16px + env(safe-area-inset-top)) 16px calc(30px + env(safe-area-inset-bottom));text-align:center}
+.card{background:#1a2045;border-radius:16px;padding:14px;margin-bottom:14px}
+input,select,button{font:inherit;width:100%;min-height:48px;border-radius:12px;border:1px solid #3d4784;background:#0c1024;color:inherit;padding:10px;margin-top:8px}
+button{font-weight:700}.main{background:#ffb020;color:#141000;border:0}#time{font-size:44px}.huge{font-size:64px;font-weight:800;margin:10px 0}
+.night{background:#000;color:#554;}.ring{background:#8a1030}.warn{color:#ffb020;font-size:14px}
+</style></head><body><main id="app"></main>
+<script>
+const $ = s => document.querySelector(s), app = $('#app');
+let st = {time:'07:00', mission:'math', ref:null, target:0, bed:0, log:[]};
+try { Object.assign(st, JSON.parse(localStorage.getItem('acorda_v1'))); } catch (e) {}
+const save = () => { try { localStorage.setItem('acorda_v1', JSON.stringify(st)); } catch (e) {} };
+const hm = t => new Date(t).toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
+let ctx, lock, ringing = false, beeper, ringStart, task, shakes = 0;
+
+async function prepare() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  await ctx.resume().catch(() => {});
+  if (st.mission === 'shake' && window.DeviceMotionEvent?.requestPermission) await DeviceMotionEvent.requestPermission().catch(() => {});
+  keepAwake();
+}
+async function keepAwake() { try { lock = await navigator.wakeLock.request('screen'); } catch (e) { const w = $('#wake'); if (w) w.textContent = 'Não consegui manter a tela ligada. Em Ajustes, ponha o Bloqueio Automático em Nunca.'; } }
+function beep() {
+  if (!ctx) return;
+  ctx.resume();
+  const vol = Math.min(1, .25 + (Date.now() - ringStart) / 40000);
+  [0, .22, .44].forEach((d, i) => {
+    const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + d;
+    o.type = 'square'; o.frequency.value = i === 2 ? 1320 : 880; g.gain.value = vol;
+    o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + .18);
+  });
+}
+function nextTime(v) { const [h, m] = v.split(':').map(Number), d = new Date(); d.setHours(h, m, 0, 0); if (d <= Date.now()) d.setDate(d.getDate() + 1); return d.getTime(); }
+
+function home() {
+  document.body.className = '';
+  const cycles = [6,5,4].map(c => `${hm(nextTime(st.time) - (c*90 + 15)*60000)} (${c*1.5} h)`).join(' · ');
+  const last = st.log.slice(-7).reverse();
+  const avg = last.length ? (last.reduce((a, l) => a + l.hours, 0) / last.length).toFixed(1) : 0;
+  app.innerHTML = `<h1>Acorda!</h1><div class="card"><input id="time" type="time" value="${st.time}">
+  <select id="mission">${[['math','Missão: contas'],['shake','Missão: sacudir'],['memo','Missão: decorar número'],['photo','Missão: foto de um lugar']].map(([v,t]) => `<option value="${v}" ${v===st.mission?'selected':''}>${t}</option>`).join('')}</select>
+  ${st.mission === 'photo' ? `<label class="warn">${st.ref ? 'Foto salva. Trocar:' : 'Fotografe o lugar (ex.: pia do banheiro):'}<input id="ref" type="file" accept="image/*" capture="environment"></label>` : ''}
+  <button class="main" data-a="arm">Ativar e dormir</button><button data-a="test">Testar som e missão</button>
+  <p class="warn">Deixe este app aberto e o iPhone carregando, fora da cama. Mantenha também um alarme no app Relógio.</p></div>
+  <div class="card"><b>Para dormir às</b><p>${cycles}</p><small>Estimativa por ciclos de cerca de 90 min; varia de pessoa para pessoa.</small></div>
+  <div class="card"><b>Diário de sono</b><p>${last.length ? 'Média: ' + avg + ' h na cama' : 'Ainda sem registros.'}</p>
+  ${last.map(l => `<p>${new Date(l.wake).toLocaleDateString('pt-BR')}: ${hm(l.bed)}–${hm(l.wake)} (${l.hours} h), ${l.late} min para desligar</p>`).join('')}</div>`;
+}
+function night() {
+  document.body.className = 'night';
+  app.innerHTML = `<div class="huge" id="clock">${hm(Date.now())}</div><p>Toca às ${hm(st.target)}</p><p id="wake"></p>
+  <button data-a="resume">Toque aqui se você reabriu o app (liga o som)</button><button data-a="cancel">Cancelar alarme</button>`;
+}
+function ring(test) {
+  ringing = test ? 'test' : true; ringStart = Date.now(); document.body.className = 'ring';
+  clearInterval(beeper); beep(); beeper = setInterval(beep, 900);
+  mission();
+}
+function mission() {
+  let html = '';
+  if (st.mission === 'shake') { shakes = 0; html = `<p>Sacuda o iPhone 30 vezes</p><div class="huge" id="count">0</div>`; }
+  else if (st.mission === 'photo' && st.ref) html = `<p>Vá até o lugar e tire a mesma foto</p><input id="shot" type="file" accept="image/*" capture="environment">`;
+  else if (st.mission === 'memo') {
+    task = {left: 3, answer: String(Math.floor(1e5 + Math.random() * 9e5))};
+    html = `<p>Decore o número</p><div class="huge" id="q">${task.answer}</div><input id="ans" inputmode="numeric" placeholder="Digite depois que sumir"><button class="main" data-a="check">Conferir</button>`;
+    setTimeout(() => { if ($('#q')) $('#q').textContent = '••••••'; }, 4000);
+  } else return math();
+  app.innerHTML = `<h1>ACORDA!</h1><div class="card">${html}<button data-a="math">Não funcionou: fazer contas</button></div>`;
+}
+function math(left = 3) {
+  const r = (a, b) => a + Math.floor(Math.random() * (b - a)), a = r(12, 60), b = r(3, 9), c = r(10, 90);
+  task = {left, answer: String(a * b + c), math: true};
+  app.innerHTML = `<h1>ACORDA!</h1><div class="card"><p>Faltam ${left}</p><div class="huge">${a}×${b}+${c}</div><input id="ans" inputmode="numeric"><button class="main" data-a="check">Responder</button></div>`;
+}
+function done() {
+  clearInterval(beeper);
+  if (ringing !== 'test') {
+    const wake = Date.now();
+    st.log.push({bed: st.bed, wake, hours: +((wake - st.bed) / 36e5).toFixed(1), late: Math.round((wake - st.target) / 60000)});
+    st.log = st.log.slice(-60); st.target = 0; save();
+    lock?.release().catch(() => {});
+    alert('Bom dia! Levante agora, abra a janela e beba água.');
+  }
+  ringing = false; st.target ? night() : home();
+}
+// assinatura 16x16 em tons de cinza, para comparar duas fotos
+function signature(file) {
+  return new Promise((ok, no) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas'); c.width = c.height = 16;
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0, 16, 16); URL.revokeObjectURL(url);
+      const d = g.getImageData(0, 0, 16, 16).data, v = [];
+      for (let i = 0; i < d.length; i += 4) v.push(d[i]*.3 + d[i+1]*.6 + d[i+2]*.1);
+      const m = v.reduce((a, b) => a + b) / v.length, n = v.map(x => x - m), len = Math.hypot(...n) || 1;
+      ok(n.map(x => x / len));
+    };
+    img.onerror = no; img.src = url;
+  });
+}
+document.addEventListener('click', async e => {
+  if (ringing && !ctx) prepare();
+  const a = e.target.dataset.a; if (!a) return;
+  if (a === 'arm') { await prepare(); st.target = nextTime(st.time); st.bed = Date.now(); save(); night(); keepAwake(); beepOnce(); }
+  if (a === 'test') { await prepare(); ring(true); }
+  if (a === 'resume') { await prepare(); beepOnce(); }
+  if (a === 'cancel' && confirm('Cancelar o alarme?')) { st.target = 0; save(); lock?.release().catch(() => {}); home(); }
+  if (a === 'math') math();
+  if (a === 'check') {
+    if ($('#ans').value.trim() !== task.answer) return alert('Errado.');
+    if (task.math && task.left > 1) math(task.left - 1); else done();
+  }
+});
+function beepOnce() { ringStart = Date.now(); beep(); }
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.id === 'time' && t.value) { st.time = t.value; save(); home(); }
+  if (t.id === 'mission') { st.mission = t.value; save(); home(); }
+  if (t.id === 'ref' && t.files[0]) { st.ref = await signature(t.files[0]); save(); home(); }
+  if (t.id === 'shot' && t.files[0]) {
+    const s = await signature(t.files[0]), score = s.reduce((a, x, i) => a + x * st.ref[i], 0);
+    if (score > .55) done(); else { alert('Não parece o mesmo lugar. Tente no mesmo ângulo.'); t.value = ''; }
+  }
+});
+let lastShake = 0;
+addEventListener('devicemotion', e => {
+  const g = e.accelerationIncludingGravity;
+  if (!ringing || st.mission !== 'shake' || !g || !$('#count')) return;
+  if (Math.hypot(g.x, g.y, g.z) > 20 && Date.now() - lastShake > 250) { lastShake = Date.now(); $('#count').textContent = ++shakes; if (shakes >= 30) done(); }
+});
+setInterval(() => {
+  if ($('#clock')) $('#clock').textContent = hm(Date.now());
+  if (st.target && ringing !== true && Date.now() >= st.target) ring(false);
+}, 500);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && st.target) { keepAwake(); ctx?.resume(); } });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+st.target ? night() : home();
+</script></body></html>
